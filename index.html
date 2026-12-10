@@ -2,12 +2,14 @@
 <html lang="th">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Grid Calc">
 <title>Grid Calc</title>
 <style>
-  body{font-family:sans-serif;margin:0;padding:12px;background:#f4f5f7;color:#222}
+  body{font-family:-apple-system,sans-serif;margin:0;padding:12px;background:#f4f5f7;color:#222}
   h2{font-size:18px;margin:2px 0 10px}
-  .card{background:#fff;border-radius:12px;padding:12px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,0.1)}
+  .card{background:#fff;border-radius:12px;padding:12px;margin-bottom:12px;box-shadow:0 1px 3px #0001}
   .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
   .full{grid-column:1/3}
   label{font-size:12px;color:#666;display:block;margin-bottom:2px}
@@ -19,8 +21,9 @@
   td:first-child,th:first-child{text-align:center}
   tr.cut td{background:#fdecea;font-weight:bold}
   .neg{color:#d32f2f}.pos{color:#2e7d32}
-  .kv{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #eee;font-size:14px}
-  .hint{font-size:11px;color:#888;margin-top:6px;line-height:1.4}
+  .kv{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px solid #eee;font-size:14px}
+  .hint{font-size:11px;color:#888;margin-top:6px;line-height:1.5}
+  .warn{background:#fff3cd}
 </style>
 </head>
 <body>
@@ -35,12 +38,12 @@
         <option value="A">A: USD</option>
         <option value="B">B: Cent</option>
       </select></div>
-    <div><label>Lot เริ่มต้น</label>
+    <div><label>Lot เริ่มต้น (ไม้ที่ 1)</label>
       <select id="start"></select></div>
-    <div><label>ราคาไม้ที่ 1</label><input id="entry" type="number" step="0.001" value="3618.00"></div>
-    <div><label>ระยะห่าง</label><input id="step" type="number" step="0.01" value="4"></div>
-    <div><label>เป้ากำไร (<span class="u">USD</span>)</label><input id="target" type="number" step="0.01"></div>
-    <div><label>เผื่อค่าใช้จ่าย (<span class="u">USD</span>)</label><input id="buf" type="number" step="0.01"></div>
+    <div><label>ราคาไม้ที่ 1</label><input id="entry" type="number" step="0.001" inputmode="decimal" value="3618.00"></div>
+    <div><label>ระยะห่างต่อไม้</label><input id="step" type="number" step="0.01" inputmode="decimal" value="4"></div>
+    <div><label>เป้ากำไร (<span class="u">USD</span>)</label><input id="target" type="number" step="0.01" inputmode="decimal"></div>
+    <div><label>เผื่อค่าใช้จ่าย (<span class="u">USD</span>)</label><input id="buf" type="number" step="0.01" inputmode="decimal"></div>
     <div class="full hint" id="lotHint"></div>
   </div>
 </div>
@@ -48,82 +51,130 @@
 <div id="out"></div>
 
 <script>
+// ===== ตาราง Lot (แก้ตัวเลขได้ที่นี่) =====
+// lots = รูปแบบอัตราส่วน ไม้ถัดไปจะคูณตาม Lot เริ่มต้นที่เลือกใน dropdown
 const TABLES = {
-  A: { unit: "USD", target: 100, buf: 16, lots: [0.01,0.02,0.03,0.05,0.07,0.10,0.15,0.22,0.33,0.50,0.75,1.00,1.50] },
-  B: { unit: "USC", target: 1000, buf: 100, lots: [0.05,0.10,0.15,0.25,0.35,0.50,0.75,1.10,1.65,2.50,3.75,5.00,7.50] }
+  A: { unit: "USD", target: 100,  buf: 16,
+       lots: [0.01,0.02,0.03,0.05,0.07,0.10,0.15,0.22,0.33,0.50,0.75,1.00,1.50] },
+  B: { unit: "USC", target: 1000, buf: 100,
+       lots: [0.05,0.10,0.15,0.25,0.35,0.50,0.75,1.10,1.65,2.50,3.75,5.00,7.50] }
 };
-const C = 100;
-const $ = id => document.getElementById(id);
+const START_MIN = 1, START_MAX = 150;   // dropdown 0.01 - 1.50 (หน่วย 0.01)
+const C = 100;            // ขนาดสัญญา (oz ต่อ 1 lot)
+const KEY = "gs1_";
 
-// สร้าง dropdown 0.01 ถึง 1.50
-let opt = "";
-for(let i=1; i<=150; i++){
-  let v = (i/100).toFixed(2);
-  opt += "<option value='" + v + "'>" + v + "</option>";
+const $ = id => document.getElementById(id);
+const num = id => { const v = $(id).value.trim(); return v === "" || isNaN(+v) ? null : +v; };
+let DEC = 2;
+const fp = n => n.toLocaleString("en-US", { minimumFractionDigits: DEC, maximumFractionDigits: DEC });
+const f2 = n => (Math.abs(n) < 0.005 ? 0 : n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const cls = n => n < -0.005 ? "neg" : (n > 0.005 ? "pos" : "");
+
+// ---------- สร้าง dropdown Lot เริ่มต้น ----------
+(function buildStart(){
+  let h = "";
+  for (let i = START_MIN; i <= START_MAX; i++) {
+    const v = (i / 100).toFixed(2);
+    h += `<option value="${v}">${v}</option>`;
+  }
+  $("start").innerHTML = h;
+})();
+
+// ตาราง Lot ที่คูณแล้ว: ไม้แรก = start, ไม้อื่นคงอัตราส่วนเดิม
+function scaledLots(t, start){
+  const b = t.lots[0];
+  return t.lots.map(x => Math.round(x / b * start * 100) / 100);
 }
-$("start").innerHTML = opt;
+
+// ---------- โหลดค่าที่บันทึกไว้ ----------
+["side", "tbl", "entry", "step"].forEach(id => {
+  const v = localStorage.getItem(KEY + id);
+  if (v !== null) $(id).value = v;
+});
+loadTableValues();
+
+function loadTableValues(){
+  const k = $("tbl").value, t = TABLES[k];
+  const tg = localStorage.getItem(KEY + "target_" + k);
+  const bf = localStorage.getItem(KEY + "buf_" + k);
+  const st = localStorage.getItem(KEY + "start_" + k);
+  $("target").value = tg !== null ? tg : t.target;
+  $("buf").value    = bf !== null ? bf : t.buf;
+  $("start").value  = st !== null ? st : t.lots[0].toFixed(2);
+  if ($("start").selectedIndex < 0) $("start").value = t.lots[0].toFixed(2);
+}
+
+function save(){
+  ["side", "tbl", "entry", "step"].forEach(id => localStorage.setItem(KEY + id, $(id).value));
+  const k = $("tbl").value;
+  localStorage.setItem(KEY + "target_" + k, $("target").value);
+  localStorage.setItem(KEY + "buf_" + k, $("buf").value);
+  localStorage.setItem(KEY + "start_" + k, $("start").value);
+}
 
 function calc(){
-  let k = $("tbl").value;
-  let t = TABLES[k];
-  let d = $("side").value === "BUY" ? 1 : -1;
-  let entry = parseFloat($("entry").value) || 0;
-  let step = parseFloat($("step").value) || 0;
-  let target = parseFloat($("target").value);
-  if(isNaN(target)) target = t.target;
-  let buf = parseFloat($("buf").value);
-  if(isNaN(buf)) buf = t.buf;
-  
-  let startLot = parseFloat($("start").value) || t.lots[0];
-  let ratio = startLot / t.lots[0];
-  let lots = t.lots.map(function(x){ return Math.round(x * ratio * 100) / 100; });
+  save();
+  const k = $("tbl").value, t = TABLES[k];
+  const d = $("side").value === "BUY" ? 1 : -1;
+  const entry = num("entry"), step = num("step");
+  const target = num("target") ?? 0, buf = Math.abs(num("buf") ?? 0);
+  const start = +$("start").value || t.lots[0];
+  const mult = start / t.lots[0];
+  const lots = scaledLots(t, start);
 
-  document.querySelectorAll(".u").forEach(function(e){ e.textContent = t.unit; });
-  $("lotHint").innerHTML = "Lot: " + lots.join(", ");
+  document.querySelectorAll(".u").forEach(e => e.textContent = t.unit);
+  $("lotHint").innerHTML =
+    "Lot: " + lots.map(x => x.toFixed(2)).join(", ") +
+    `<br>= ตาราง ${k} เดิม x${+mult.toFixed(2)} · แนะนำเผื่อค่าใช้จ่ายประมาณ ${f2(t.buf * mult)} ${t.unit}`;
 
-  if(entry <= 0 || step <= 0){
-    $("out").innerHTML = "<div class='card'>กรอกราคาและระยะห่างให้ถูกต้อง</div>";
+  if (entry === null || !(step > 0)) {
+    $("out").innerHTML = '<div class="card warn">กรอกราคาไม้ที่ 1 และระยะห่างที่มากกว่า 0</div>';
     return;
   }
 
+  const s = $("entry").value.split(".")[1];
+  DEC = Math.min(3, Math.max(2, s ? s.length : 2));
+
+  const price = i => +(entry - d * (i - 1) * step).toFixed(DEC);
   let tl = 0, base = 0, rows = "";
-  for(let i=0; i<lots.length; i++){
-    let lot = lots[i];
-    let p = entry - d * i * step;
+
+  lots.forEach((lot, idx) => {
+    const i = idx + 1, p = price(i);
     tl += lot;
     base += lot * p;
-    let fl = C * d * (p * tl - base);
-    let tp = (C * base + d * (target + buf)) / (C * tl);
-    
-    rows += "<tr><td>" + (i+1) + "</td><td>" + p.toFixed(2) + "</td><td>" + lot.toFixed(2) + "</td><td>" + tl.toFixed(2) + "</td>" +
-            "<td class='" + (fl < 0 ? "neg" : "pos") + "'>" + fl.toFixed(2) + "</td><td class='pos'>" + tp.toFixed(2) + "</td></tr>";
-  }
+    const fl = C * d * (p * tl - base);                       // ขาดทุนลอยตัว ณ ราคาไม้นี้
+    const tp = (C * base + d * (target + buf)) / (C * tl);    // ราคาปิดให้ได้กำไรตามเป้า
+    rows += `<tr><td>${i}</td><td>${fp(p)}</td><td>${lot.toFixed(2)}</td><td>${tl.toFixed(2)}</td>
+      <td class="${cls(fl)}">${f2(fl)}</td><td class="pos">${fp(tp)}</td></tr>`;
+  });
 
-  let pc = entry - d * lots.length * step;
-  let flc = C * d * (pc * tl - base);
-  let avg = base / tl;
+  const n = lots.length;
+  const pc = price(n + 1);
+  const flc = C * d * (pc * tl - base);
+  const avg = base / tl;
 
-  $("out").innerHTML = "<div class='card'>" +
-    "<h2>" + $("side").value + " · ตาราง " + k + " (" + t.unit + ") · เริ่ม " + startLot.toFixed(2) + "</h2>" +
-    "<div class='tw'><table>" +
-    "<tr><th>ไม้</th><th>ราคา</th><th>Lot</th><th>รวม</th><th>ลอยตัว</th><th>ปิดกำไร</th></tr>" +
-    rows +
-    "<tr class='cut'><td>14</td><td>" + pc.toFixed(2) + "</td><td colspan='2'>ลากต่อ 1 ระยะ</td><td class='neg'>" + flc.toFixed(2) + "</td><td></td></tr>" +
-    "</table></div>" +
-    "<div class='kv'><span>Lots รวม</span><b>" + tl.toFixed(2) + "</b></div>" +
-    "<div class='kv'><span>ทุนเฉลี่ย</span><b>" + avg.toFixed(2) + "</b></div>" +
-    "</div>";
+  $("out").innerHTML = `
+  <div class="card">
+    <h2>${$("side").value} · ตาราง ${k} (${t.unit}) · เริ่ม ${start.toFixed(2)}</h2>
+    <div class="tw"><table>
+      <tr><th>ไม้</th><th>ราคา</th><th>Lot</th><th>Lots รวม</th><th>ลอยตัว</th><th>ปิดกำไร ${f2(target)}</th></tr>
+      ${rows}
+      <tr class="cut"><td>${n + 1}</td><td>${fp(pc)}</td><td colspan="2">ลากต่อ 1 ระยะ</td><td class="neg">${f2(flc)}</td><td></td></tr>
+    </table></div>
+    <div class="kv"><span>Lots รวมเมื่อเปิดครบ ${n} ไม้</span><b>${tl.toFixed(2)}</b></div>
+    <div class="kv"><span>ทุนเฉลี่ยเมื่อเปิดครบ</span><b>${fp(avg)}</b></div>
+    <div class="kv"><span>ราคาขยับ 1 USD เมื่อเปิดครบ</span><b>${f2(tl * C)} ${t.unit}</b></div>
+    <div class="hint">ลอยตัว = ผลรวมทุกไม้ที่เปิดแล้ว ณ ราคาของไม้นั้น · ปิดกำไร = ถ้าเปิดถึงไม้นั้นแล้วราคากลับตัว ให้ปิดทุกไม้ที่ราคานี้ จะได้กำไรสุทธิตามเป้า (เผื่อค่าใช้จ่ายแล้ว) · แถวแดง = ขาดทุนถ้าราคาสวนต่อถึงระดับ ${n + 1}</div>
+  </div>`;
 }
 
-["side","tbl","start","entry","step","target","buf"].forEach(function(id){
+$("tbl").addEventListener("change", () => { loadTableValues(); calc(); });
+$("start").addEventListener("change", calc);
+["side", "entry", "step", "target", "buf"].forEach(id => {
   $(id).addEventListener("input", calc);
   $(id).addEventListener("change", calc);
 });
 
-// ตั้งค่าเริ่มต้น
-$("start").value = "0.01";
-$("target").value = TABLES.A.target;
-$("buf").value = TABLES.A.buf;
 calc();
 </script>
 </body>
